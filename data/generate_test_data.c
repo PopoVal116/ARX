@@ -2,7 +2,8 @@
 #include <stdio.h>
 #include <string.h>
 
-void fill_song(Song* s, const char* auth, const char* title, const char* alb, const char* gen, const char* dur, const char* img) {
+void fill_song(Song *s, const char *auth, const char *title, const char *alb, const char *gen, const char *dur, const char *img)
+{
     memset(s, 0, sizeof(Song));
     strncpy(s->author, auth, 99);
     strncpy(s->song, title, 99);
@@ -12,7 +13,8 @@ void fill_song(Song* s, const char* auth, const char* title, const char* alb, co
     strncpy(s->image_path, img, 199);
 }
 
-int main() {
+int main()
+{
     Song db[22];
 
     fill_song(&db[0], "The Weeknd", "Blinding Lights", "After Hours", "Synthwave", "3:20", "../../covers/cover1.png");
@@ -38,13 +40,22 @@ int main() {
     fill_song(&db[20], "Abba", "Dancing Queen", "Arrival", "Pop", "3:50", "../../covers/cover21.png");
     fill_song(&db[21], "Zemfira", "Arrivederci", "Zemfira", "Rock", "3:41", "../../covers/cover22.png");
 
-    FILE *f = fopen("data/music_db.dat", "wb");
-    if (f) {
+    FILE *f = fopen("../data/music_db.dat", "wb");
+    if (f)
+    {
         fwrite(db, sizeof(Song), 22, f);
         fclose(f);
         printf("Success: 'data/music_db.dat' created with 22 records.\n");
-    } else {
+    }
+    else
+    {
         perror("Error creating file");
+    }
+
+    // Временно, для отладки
+    for (int i = 0; i < 5; i++)
+    {
+        printf("Record %d: %s\n", i, db[i].image_path);
     }
     return 0;
 }

@@ -5,6 +5,8 @@
 #include <SDL2/SDL.h>
 #include <iostream>
 #include <cstring>
+#include "network.h"
+#include <curl/curl.h>
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -35,7 +37,6 @@ struct Texture
 
 bool loadTextureFromFile(const char *filename, Texture &texture)
 {
-
     int channels;
     unsigned char *image_data = stbi_load(filename, &texture.width, &texture.height, &channels, 4); // загрузка в оп
 
@@ -122,14 +123,51 @@ void DisplayRecordsTable(Song **song_ptrs, int record_count, int &selected_recor
             ImGui::TableNextRow();
 
             // Песня - кнопка во всю ячейку
+            // Песня - кнопка во всю ячейку с тултипом (картинка при наведении)
             ImGui::TableSetColumnIndex(0);
-            ImGui::PushID(i); // id кнопки в стек
+            ImGui::PushID(i);
             float cell_width = ImGui::GetContentRegionAvail().x;
+
+            // Создаём текстуру для обложки (один раз при первом наведении)
+            static Texture hover_texture;
+            static int last_hover_index = -1;
+
             if (ImGui::Button(song_ptrs[i]->song, ImVec2(cell_width, 0)))
             {
                 selected_record = i;
                 show_photo_window = true;
             }
+
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::BeginTooltip();
+
+                if (last_hover_index != i)
+                {
+                    last_hover_index = i;
+                    const char *img_path = song_ptrs[i]->image_path;
+                    if (strlen(img_path) > 0 && img_path[0] != '\0')
+                    {
+                        loadTextureFromFile(img_path, hover_texture);
+                    }
+                }
+
+                if (hover_texture.loaded)
+                {
+                    float max_width = 200.0f;
+                    float scale = max_width / hover_texture.width;
+                    float display_width = hover_texture.width * scale;
+                    float display_height = hover_texture.height * scale;
+
+                    ImGui::Image((void *)(intptr_t)hover_texture.id,
+                                 ImVec2(display_width, display_height));
+                }
+
+                ImGui::TextUnformatted(song_ptrs[i]->song);
+                ImGui::TextUnformatted(song_ptrs[i]->author);
+                ImGui::EndTooltip();
+            }
+
             ImGui::PopID();
 
             ImGui::TableSetColumnIndex(1);
@@ -206,6 +244,7 @@ void run_gui(Song records[], int &record_count)
     char new_album[100] = "";
     char new_genre[50] = "";
     char new_duration[20] = "";
+    char new_image_path[200] = "";
 
     // Массив указателей
     Song **song_ptrs = new Song *[record_count];
@@ -231,7 +270,7 @@ void run_gui(Song records[], int &record_count)
         ImGui::NewFrame();
 
         // Главное окно
-        ImGui::Begin("Music Records", nullptr, ImGuiWindowFlags_NoCollapse); // размер авто
+        ImGui::Begin("Music Records", nullptr, ImGuiWindowFlags_NoCollapse);
 
         if (record_count == 0)
         {
@@ -272,9 +311,10 @@ void run_gui(Song records[], int &record_count)
             ImGui::Separator();
 
             // --------------------------- BINARY SEARCH ----------------------------------------
-            ImGui::Text("Binary Search (by Song Title):");
+            ImGui::Text("Binary Search:");
+            ImGui::Text("Song:");
             ImGui::SameLine();
-            ImGui::InputText("##bin_search", bin_search_title, sizeof(bin_search_title));
+            ImGui::InputText("##search", bin_search_title, sizeof(bin_search_title));
 
             if (ImGui::Button("Find##binary"))
             {
@@ -295,18 +335,33 @@ void run_gui(Song records[], int &record_count)
             {
                 if (bin_results_count > 0)
                 {
-                    ImGui::Text("Results for '%s':", last_bin_search);
+                    ImGui::Text("Search results for '%s':", last_bin_search);
 
                     float table_height = min((bin_results_count + 1) * 20.0f, 300.0f);
-                    if (ImGui::BeginTable("bin_results_table", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, ImVec2(0, table_height)))
+
+                    if (ImGui::BeginTable("search_results_table", 5,
+                                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
+                                          ImVec2(0, table_height)))
                     {
-                        ImGui::TableSetupColumn("Song");
-                        ImGui::TableSetupColumn("Author");
-                        ImGui::TableSetupColumn("Album");
-                        ImGui::TableSetupColumn("Genre");
+
+                        ImGui::TableSetupColumn("Song", ImGuiTableColumnFlags_WidthStretch);
+                        ImGui::TableSetupColumn("Author", ImGuiTableColumnFlags_WidthStretch);
+                        ImGui::TableSetupColumn("Album", ImGuiTableColumnFlags_WidthStretch);
+                        ImGui::TableSetupColumn("Genre", ImGuiTableColumnFlags_WidthStretch);
                         ImGui::TableSetupColumn("Duration", ImGuiTableColumnFlags_WidthFixed, 80.0f);
 
-                        ImGui::TableHeadersRow();
+                        ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::Text("Song");
+                        ImGui::TableSetColumnIndex(1);
+                        ImGui::Text("Author");
+                        ImGui::TableSetColumnIndex(2);
+                        ImGui::Text("Album");
+                        ImGui::TableSetColumnIndex(3);
+                        ImGui::Text("Genre");
+                        ImGui::TableSetColumnIndex(4);
+                        ImGui::Text("Duration");
 
                         for (int i = 0; i < bin_results_count; i++)
                         {
@@ -328,26 +383,27 @@ void run_gui(Song records[], int &record_count)
                 }
                 else
                 {
-                    ImGui::TextColored(ImVec4(1, 0, 0, 1), "No songs found for '%s'", last_bin_search);
+                    ImGui::TextColored(ImVec4(1, 0, 0, 1), "No songs found matching '%s'", last_bin_search);
                 }
             }
             ImGui::Dummy(ImVec2(0, 10));
             ImGui::Separator();
 
             // ------------------------- OPTIMAL TREE SEARCH ----------------------------------------
-            ImGui::Text("Optimal Tree Search (Author + Genre):");
+            ImGui::Text("Optimal tree search:");
 
             ImGui::Text("Author:");
             ImGui::SameLine();
-            ImGui::InputText("##opt_author", opt_search_author, sizeof(opt_search_author));
+            ImGui::InputText("##search_author", opt_search_author, sizeof(opt_search_author));
 
-            ImGui::Text("Genre:");
+            ImGui::Text("Genre: ");
             ImGui::SameLine();
-            ImGui::InputText("##opt_genre", opt_search_genre, sizeof(opt_search_genre));
+            ImGui::InputText("##search_genre", opt_search_genre, sizeof(opt_search_genre));
 
             if (ImGui::Button("Find##optimal"))
             {
                 opt_results_count = 0;
+
                 if (strlen(opt_search_author) > 0 && strlen(opt_search_genre) > 0)
                 {
                     if (!optimal_tree && record_count > 0)
@@ -356,7 +412,9 @@ void run_gui(Song records[], int &record_count)
                     }
                     opt_results_count = search_by_author_and_genre(optimal_tree, opt_search_author, opt_search_genre, opt_results, MAX_RECORDS);
 
-                    snprintf(last_opt_search, sizeof(last_opt_search), "%s + %s", opt_search_author, opt_search_genre);
+                    snprintf(last_opt_search, sizeof(last_opt_search), "%s + %s",
+                             opt_search_author, opt_search_genre);
+
                     show_opt_result = true;
                 }
                 else
@@ -369,18 +427,33 @@ void run_gui(Song records[], int &record_count)
             {
                 if (opt_results_count > 0)
                 {
-                    ImGui::Text("Results for '%s':", last_opt_search);
+                    ImGui::Text("Search results for '%s':", last_opt_search);
 
-                    float table_height = min((opt_results_count + 1) * 20.0f, 300.0f);
-                    if (ImGui::BeginTable("opt_results_table", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, ImVec2(0, table_height)))
+                    float table_height2 = min((opt_results_count + 1) * 20.0f, 300.0f);
+
+                    if (ImGui::BeginTable("search_results_table2", 5,
+                                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
+                                          ImVec2(0, table_height2)))
                     {
-                        ImGui::TableSetupColumn("Song");
-                        ImGui::TableSetupColumn("Author");
-                        ImGui::TableSetupColumn("Album");
-                        ImGui::TableSetupColumn("Genre");
+
+                        ImGui::TableSetupColumn("Song", ImGuiTableColumnFlags_WidthStretch);
+                        ImGui::TableSetupColumn("Author", ImGuiTableColumnFlags_WidthStretch);
+                        ImGui::TableSetupColumn("Album", ImGuiTableColumnFlags_WidthStretch);
+                        ImGui::TableSetupColumn("Genre", ImGuiTableColumnFlags_WidthStretch);
                         ImGui::TableSetupColumn("Duration", ImGuiTableColumnFlags_WidthFixed, 80.0f);
 
-                        ImGui::TableHeadersRow();
+                        ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::Text("Song");
+                        ImGui::TableSetColumnIndex(1);
+                        ImGui::Text("Author");
+                        ImGui::TableSetColumnIndex(2);
+                        ImGui::Text("Album");
+                        ImGui::TableSetColumnIndex(3);
+                        ImGui::Text("Genre");
+                        ImGui::TableSetColumnIndex(4);
+                        ImGui::Text("Duration");
 
                         for (int i = 0; i < opt_results_count; i++)
                         {
@@ -402,18 +475,15 @@ void run_gui(Song records[], int &record_count)
                 }
                 else
                 {
-                    ImGui::TextColored(ImVec4(1, 0, 0, 1), "No songs found for '%s'", last_opt_search);
+                    ImGui::TextColored(ImVec4(1, 0, 0, 1), "No songs found matching '%s'", last_opt_search);
                 }
             }
-            ImGui::Dummy(ImVec2(0, 10));
-            ImGui::Separator();
 
-            // --------------------------------------НОВАЯ ПЕСНЯ--------------------------------
-
-            // Кнопка добавления
+            // -------------------------------------- ADD NEW SONG --------------------------------
             ImGui::Dummy(ImVec2(0, 10));
             ImGui::Separator();
             ImGui::Dummy(ImVec2(0, 10));
+
             if (ImGui::Button("Add New Song", ImVec2(200, 30)))
             {
                 show_add_window = true;
@@ -422,9 +492,10 @@ void run_gui(Song records[], int &record_count)
                 new_album[0] = '\0';
                 new_genre[0] = '\0';
                 new_duration[0] = '\0';
+                new_image_path[0] = '\0';
             }
 
-            // Окно добавления
+            // Add Song Window
             if (show_add_window)
             {
                 ImGui::Begin("Add New Song", &show_add_window, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
@@ -432,8 +503,36 @@ void run_gui(Song records[], int &record_count)
                 ImGui::Text("Enter record details:");
                 ImGui::Separator();
 
-                ImGui::InputText("Author", new_author, sizeof(new_author));
                 ImGui::InputText("Song", new_song, sizeof(new_song));
+                ImGui::InputText("Author", new_author, sizeof(new_author));
+
+                if (ImGui::Button("Auto-fill from Internet", ImVec2(250, 30)))
+                {
+                    if (strlen(new_song) > 2)
+                    {
+                        memset(new_author, 0, sizeof(new_author));
+                        memset(new_album, 0, sizeof(new_album));
+                        memset(new_genre, 0, sizeof(new_genre));
+                        memset(new_duration, 0, sizeof(new_duration));
+                        memset(new_image_path, 0, sizeof(new_image_path));
+
+                        bool success = auto_fill_from_itunes(new_song, new_author, new_author, new_album, new_genre, new_duration, new_image_path);
+
+                        if (success)
+                        {
+                            ImGui::OpenPopup("Success");
+                        }
+                        else
+                        {
+                            ImGui::OpenPopup("Not Found");
+                        }
+                    }
+                    else
+                    {
+                        ImGui::OpenPopup("Not Found");
+                    }
+                }
+
                 ImGui::InputText("Album", new_album, sizeof(new_album));
                 ImGui::InputText("Genre", new_genre, sizeof(new_genre));
                 ImGui::InputText("Duration", new_duration, sizeof(new_duration));
@@ -442,22 +541,24 @@ void run_gui(Song records[], int &record_count)
 
                 if (ImGui::Button("Save", ImVec2(120, 0)))
                 {
-                    Song new_record;
+                    Song new_record = {};
 
-                    strcpy(new_record.author, (strlen(new_author) > 0) ? new_author : "");
-                    strcpy(new_record.song, (strlen(new_song) > 0) ? new_song : "");
-                    strcpy(new_record.album, (strlen(new_album) > 0) ? new_album : "");
-                    strcpy(new_record.genre, (strlen(new_genre) > 0) ? new_genre : "");
-                    strcpy(new_record.duration, (strlen(new_duration) > 0) ? new_duration : "");
+                    strncpy(new_record.author, new_author, 99);
+                    strncpy(new_record.song, new_song, 99);
+                    strncpy(new_record.album, new_album, 99);
+                    strncpy(new_record.genre, new_genre, 49);
+                    strncpy(new_record.duration, new_duration, 19);
 
-                    strcpy(new_record.image_path, "../../covers/default.png");
+                    if (strlen(new_image_path) > 0)
+                        strncpy(new_record.image_path, new_image_path, 199);
+                    else
+                        strcpy(new_record.image_path, "../../covers/default.png");
 
                     if (record_count < MAX_RECORDS)
                     {
                         records[record_count] = new_record;
                         record_count++;
 
-                        // Пересоздаем массив указателей
                         delete[] song_ptrs;
                         song_ptrs = new Song *[record_count];
                         for (int i = 0; i < record_count; i++)
@@ -465,13 +566,12 @@ void run_gui(Song records[], int &record_count)
                             song_ptrs[i] = &records[i];
                         }
 
-                        if (save_database("../../data/music_db.dat", records, record_count) == record_count)
+                        save_database("../../data/music_db.dat", records, record_count);
+
+                        if (optimal_tree)
                         {
-                            cout << "Added new record and saved to database" << endl;
-                        }
-                        else
-                        {
-                            cout << "Error: Failed to save database" << endl;
+                            free_optimal_composite_tree(optimal_tree);
+                            optimal_tree = nullptr;
                         }
                     }
 
@@ -485,52 +585,28 @@ void run_gui(Song records[], int &record_count)
                     show_add_window = false;
                 }
 
+                if (ImGui::BeginPopupModal("Success", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+                {
+                    ImGui::Text("Successfully filled from iTunes!");
+                    if (ImGui::Button("OK"))
+                        ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
+                if (ImGui::BeginPopupModal("Not Found", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+                {
+                    ImGui::Text("Could not find the track with this title.");
+                    if (ImGui::Button("OK"))
+                        ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
+
                 ImGui::End();
             }
         }
 
         ImGui::End();
 
-        // -----------------ВИДЖЕТ С ОБЛОЖКОЙ--------------------------------------
-        if (show_photo_window && selected_record >= 0 && selected_record < record_count)
-        {
-
-            ImGui::Begin("Photo", &show_photo_window, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
-
-            ImGui::Text("Song: %s", song_ptrs[selected_record]->song);
-            ImGui::Text("Artist: %s", song_ptrs[selected_record]->author);
-            ImGui::Separator();
-
-            // Текстура для текущей записи
-            static Texture temp_texture;
-            static char last_loaded_path[200] = "";
-            static bool texture_loaded = false;
-
-            // Если изменился путь к фото(смена песни), перезагружаем текстуру
-            if (strcmp(last_loaded_path, song_ptrs[selected_record]->image_path) != 0)
-            {
-                if (texture_loaded)
-                {
-                    glDeleteTextures(1, &temp_texture.id);
-                }
-                strcpy(last_loaded_path, song_ptrs[selected_record]->image_path);
-                texture_loaded = loadTextureFromFile(last_loaded_path, temp_texture);
-            }
-
-            if (texture_loaded)
-            {
-                ImGui::Image((void *)(intptr_t)temp_texture.id, ImVec2(400, 400));
-                ImGui::SetWindowSize(ImVec2(420, 480), ImGuiCond_Always);
-            }
-            else
-            {
-                ImGui::TextColored(ImVec4(1, 0, 0, 1), "Failed to load image!");
-                ImGui::Text("Path: %s", song_ptrs[selected_record]->image_path);
-            }
-
-            ImGui::End();
-        }
-
+        // Рендер
         ImGui::Render();
         glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -541,7 +617,6 @@ void run_gui(Song records[], int &record_count)
     if (optimal_tree)
     {
         free_optimal_composite_tree(optimal_tree);
-        optimal_tree = nullptr;
     }
 
     delete[] song_ptrs;
@@ -559,6 +634,7 @@ void run_gui(Song records[], int &record_count)
 
 int main()
 {
+    curl_global_init(CURL_GLOBAL_DEFAULT);
     Song songs[MAX_RECORDS];
     int songs_count = 0;
 
@@ -576,6 +652,7 @@ int main()
     }
 
     run_gui(songs, songs_count);
+    curl_global_cleanup();
 
     return 0;
 }

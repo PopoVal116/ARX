@@ -1,8 +1,8 @@
 CXX = g++
-CXXFLAGS = -std=c++11 -Iimgui -Iimgui/backends -I/usr/include/SDL2  -I../../c_core/include #путь к заголовочным файлам
-LIBS = -lSDL2 -lGLEW -lGL -lpthread
+CXXFLAGS = -std=c++11 -Iimgui -Iimgui/backends -I/usr/include/SDL2 -I../../c_core/include
+LIBS = -lcurl -lssl -lcrypto -lSDL2 -lGLEW -lGL -lpthread
 
-LDFLAGS = -L../../c_core/build -lcore #путь к директории с библиотекой
+LDFLAGS = -L../../c_core/build -lcore
 
 IMGUI_SOURCES = imgui/imgui.cpp \
                 imgui/imgui_draw.cpp \
@@ -11,10 +11,12 @@ IMGUI_SOURCES = imgui/imgui.cpp \
                 imgui/backends/imgui_impl_sdl2.cpp \
                 imgui/backends/imgui_impl_opengl3.cpp
 
+SOURCES = main.cpp network.cpp cJSON.c
+
 all: arh_gui
 
-arh_gui: main.cpp $(IMGUI_SOURCES)
-	$(CXX) $(CXXFLAGS) main.cpp $(IMGUI_SOURCES) -o $@ $(LDFLAGS) $(LIBS)
+arh_gui: $(SOURCES) $(IMGUI_SOURCES)
+	$(CXX) $(CXXFLAGS) $(SOURCES) $(IMGUI_SOURCES) -o $@ $(LDFLAGS) $(LIBS)
 
 clean:
 	rm -f arh_gui
