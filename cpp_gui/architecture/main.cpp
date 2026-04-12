@@ -1,8 +1,9 @@
 #include "imgui.h"
-#include "backends/imgui_impl_sdl2.h"
-#include "backends/imgui_impl_opengl3.h"
-#include <GL/glew.h>
-#include <SDL2/SDL.h>
+#include "imgui_impl_sdl2.h"
+#include "imgui_impl_sdlrenderer2.h"
+#include <SDL.h>
+#include <SDL_image.h>
+
 #include <iostream>
 #include <cstring>
 #include "network.h"
@@ -29,42 +30,29 @@ enum SortState
 
 struct Texture
 {
-    unsigned int id;
+    SDL_Texture* texture;
     int width;
     int height;
     bool loaded;
 };
 
-bool loadTextureFromFile(const char *filename, Texture &texture)
+bool loadTextureFromFile(const char *filename, Texture &texture, SDL_Renderer* renderer)
 {
-    int channels;
-    unsigned char *image_data = stbi_load(filename, &texture.width, &texture.height, &channels, 4); // загрузка в оп
-
-    if (image_data == NULL)
+    SDL_Surface* surface = IMG_Load(filename);
+    if (!surface)
     {
-        cout << "Failed to load image: " << filename << endl;
+        cout << "Failed to load image: " << filename << " - " << IMG_GetError() << endl;
         texture.loaded = false;
         return false;
     }
-
-    glGenTextures(1, &texture.id);            // generate 1 texture (выделить память в vram)
-    glBindTexture(GL_TEXTURE_2D, texture.id); // Активируем текстуру
-
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); // Плавное масштабирование(уменьшение)
-
-    glTexImage2D(         // из ram в vram
-        GL_TEXTURE_2D,    // тип текстуры
-        0,                // уровень детализации (0 = основной)
-        GL_RGBA,          // внутренний формат хранения
-        texture.width,    // ширина
-        texture.height,   // высота
-        0,                // граница (всегда 0)
-        GL_RGBA,          // формат входных данных
-        GL_UNSIGNED_BYTE, // тип данных (байты)
-        image_data        // данные пикселей
-    );
-
+    
+    texture.texture = SDL_CreateTextureFromSurface(renderer, surface);
+    texture.width = surface->w;
+    texture.height = surface->h;
     texture.loaded = true;
+    
+    SDL_FreeSurface(surface);
+    
     cout << "Loaded texture: " << filename << " (" << texture.width << "x" << texture.height << ")" << endl;
     return true;
 }
@@ -88,7 +76,7 @@ void sortRecords(Song **song_ptrs, int record_count, SortState state)
     }
 }
 
-void DisplayRecordsTable(Song **song_ptrs, int record_count, int &selected_record, bool &show_photo_window)
+void DisplayRecordsTable(Song **song_ptrs, int record_count, int &selected_record, bool &show_photo_window, SDL_Renderer* renderer)
 {
     if (ImGui::BeginTable("records_table", 5,
                           ImGuiTableFlags_Borders |   // границы
@@ -148,7 +136,7 @@ void DisplayRecordsTable(Song **song_ptrs, int record_count, int &selected_recor
                     const char *img_path = song_ptrs[i]->image_path;
                     if (strlen(img_path) > 0 && img_path[0] != '\0')
                     {
-                        loadTextureFromFile(img_path, hover_texture);
+                        loadTextureFromFile(img_path, hover_texture, renderer);
                     }
                 }
 
@@ -159,7 +147,7 @@ void DisplayRecordsTable(Song **song_ptrs, int record_count, int &selected_recor
                     float display_width = hover_texture.width * scale;
                     float display_height = hover_texture.height * scale;
 
-                    ImGui::Image((void *)(intptr_t)hover_texture.id,
+                    ImGui::Image((void *)(intptr_t)hover_texture.texture,
                                  ImVec2(display_width, display_height));
                 }
 
@@ -192,25 +180,22 @@ void run_gui(Song records[], int &record_count)
     cout << "GUI started" << endl;
 
     SDL_Init(SDL_INIT_VIDEO);
-    SDL_Window *window = SDL_CreateWindow("Music list",
-                                          SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                          1400, 900, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+    IMG_Init(IMG_INIT_PNG | IMG_INIT_JPG); 
 
-    SDL_StartTextInput();
+    SDL_Window* window = SDL_CreateWindow("Music list",
+        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+        1400, 900, SDL_WINDOW_SHOWN);
 
-    SDL_GLContext gl_context = SDL_GL_CreateContext(window);
-    SDL_GL_MakeCurrent(window, gl_context);
-    SDL_GL_SetSwapInterval(1);
-
-    glewExperimental = GL_TRUE;
-    glewInit();
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::StyleColorsLight();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr; 
 
-    ImGui_ImplSDL2_InitForOpenGL(window, gl_context);
-    ImGui_ImplOpenGL3_Init("#version 330");
+    ImGui_ImplSDL2_InitForSDLRenderer(window, renderer);
+    ImGui_ImplSDLRenderer2_Init(renderer);
 
     bool running = true;
     int selected_record = -1;
@@ -265,7 +250,6 @@ void run_gui(Song records[], int &record_count)
             }
         }
 
-        ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
         ImGui::NewFrame();
 
@@ -305,7 +289,7 @@ void run_gui(Song records[], int &record_count)
             ImGui::Separator();
 
             // таблица
-            DisplayRecordsTable(song_ptrs, record_count, selected_record, show_photo_window);
+            DisplayRecordsTable(song_ptrs, record_count, selected_record, show_photo_window, renderer);
             ImGui::Text("Total records: %d", record_count);
             ImGui::Dummy(ImVec2(0, 10));
             ImGui::Separator();
@@ -608,10 +592,12 @@ void run_gui(Song records[], int &record_count)
 
         // Рендер
         ImGui::Render();
-        glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        SDL_GL_SwapWindow(window);
+
+        SDL_RenderSetScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer);
+        SDL_RenderPresent(renderer);
     }
 
     if (optimal_tree)
@@ -621,12 +607,14 @@ void run_gui(Song records[], int &record_count)
 
     delete[] song_ptrs;
 
-    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplSDLRenderer2_Shutdown();
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext();
-    SDL_StopTextInput();
-    SDL_GL_DeleteContext(gl_context);
+    SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
+
+    IMG_Quit();
+    SDL_Quit();
     SDL_Quit();
 
     cout << "GUI finished" << endl;
