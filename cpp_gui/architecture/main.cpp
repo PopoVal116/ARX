@@ -1,7 +1,6 @@
 #include "imgui.h"
 #include "backends/imgui_impl_sdl2.h"
-#include "backends/imgui_impl_opengl3.h"
-#include <GL/glew.h>
+#include "backends/imgui_impl_sdlrenderer2.h"
 #include <SDL2/SDL.h>
 #include <iostream>
 #include <cstring>
@@ -29,43 +28,42 @@ enum SortState
 
 struct Texture
 {
-    unsigned int id;
+    SDL_Texture *texture = nullptr;
     int width;
     int height;
-    bool loaded;
+    bool loaded = false;
 };
 
-bool loadTextureFromFile(const char *filename, Texture &texture)
+bool loadTextureFromFile(const char *filename, Texture &texture, SDL_Renderer *renderer)
 {
     int channels;
-    unsigned char *image_data = stbi_load(filename, &texture.width, &texture.height, &channels, 4); // загрузка в оп
-
+    unsigned char *image_data = stbi_load(filename, &texture.width, &texture.height, &channels, 4);
     if (image_data == NULL)
     {
-        cout << "Failed to load image: " << filename << endl;
+        std::cout << "Failed to load image: " << filename << std::endl;
         texture.loaded = false;
         return false;
     }
 
-    glGenTextures(1, &texture.id);            // generate 1 texture (выделить память в vram)
-    glBindTexture(GL_TEXTURE_2D, texture.id); // Активируем текстуру
+    // Копируем в surface (без утечек)
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, texture.width, texture.height, 32, SDL_PIXELFORMAT_RGBA32);
+    if (surface)
+    {
+        memcpy(surface->pixels, image_data, texture.width * texture.height * 4);
+        texture.texture = SDL_CreateTextureFromSurface(renderer, surface);
+        SDL_FreeSurface(surface);
+    }
 
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); // Плавное масштабирование(уменьшение)
+    stbi_image_free(image_data);
 
-    glTexImage2D(         // из ram в vram
-        GL_TEXTURE_2D,    // тип текстуры
-        0,                // уровень детализации (0 = основной)
-        GL_RGBA,          // внутренний формат хранения
-        texture.width,    // ширина
-        texture.height,   // высота
-        0,                // граница (всегда 0)
-        GL_RGBA,          // формат входных данных
-        GL_UNSIGNED_BYTE, // тип данных (байты)
-        image_data        // данные пикселей
-    );
+    if (!texture.texture)
+    {
+        texture.loaded = false;
+        return false;
+    }
 
     texture.loaded = true;
-    cout << "Loaded texture: " << filename << " (" << texture.width << "x" << texture.height << ")" << endl;
+    std::cout << "Loaded texture: " << filename << " (" << texture.width << "x" << texture.height << ")" << std::endl;
     return true;
 }
 
@@ -88,24 +86,20 @@ void sortRecords(Song **song_ptrs, int record_count, SortState state)
     }
 }
 
-void DisplayRecordsTable(Song **song_ptrs, int record_count, int &selected_record, bool &show_photo_window)
+void DisplayRecordsTable(Song **song_ptrs, int record_count, int &selected_record, bool &show_photo_window, SDL_Renderer *renderer)
 {
     if (ImGui::BeginTable("records_table", 5,
-                          ImGuiTableFlags_Borders |   // границы
-                              ImGuiTableFlags_RowBg | // чередование фона строк
-                              ImGuiTableFlags_ScrollY,
+                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
                           ImVec2(0, 500)))
     {
-
         ImGui::TableSetupColumn("Song", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Author", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Album", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Genre", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Duration", ImGuiTableColumnFlags_WidthFixed, 80.0f);
 
-        // ЗАГОЛОВКИ
+        // Заголовки
         ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
-
         ImGui::TableSetColumnIndex(0);
         ImGui::Text("Song");
         ImGui::TableSetColumnIndex(1);
@@ -122,17 +116,10 @@ void DisplayRecordsTable(Song **song_ptrs, int record_count, int &selected_recor
         {
             ImGui::TableNextRow();
 
-            // Песня - кнопка во всю ячейку
-            // Песня - кнопка во всю ячейку с тултипом (картинка при наведении)
             ImGui::TableSetColumnIndex(0);
             ImGui::PushID(i);
-            float cell_width = ImGui::GetContentRegionAvail().x;
 
-            // Создаём текстуру для обложки (один раз при первом наведении)
-            static Texture hover_texture;
-            static int last_hover_index = -1;
-
-            if (ImGui::Button(song_ptrs[i]->song, ImVec2(cell_width, 0)))
+            if (ImGui::Button(song_ptrs[i]->song, ImVec2(ImGui::GetContentRegionAvail().x, 0)))
             {
                 selected_record = i;
                 show_photo_window = true;
@@ -142,25 +129,30 @@ void DisplayRecordsTable(Song **song_ptrs, int record_count, int &selected_recor
             {
                 ImGui::BeginTooltip();
 
+                static Texture hover_texture; // static внутри функции — нормально для тултипа
+                static int last_hover_index = -1;
+
                 if (last_hover_index != i)
                 {
                     last_hover_index = i;
                     const char *img_path = song_ptrs[i]->image_path;
+
                     if (strlen(img_path) > 0 && img_path[0] != '\0')
                     {
-                        loadTextureFromFile(img_path, hover_texture);
+                        if (hover_texture.loaded && hover_texture.texture)
+                            SDL_DestroyTexture(hover_texture.texture);
+
+                        hover_texture.loaded = false;
+                        loadTextureFromFile(img_path, hover_texture, renderer);
                     }
                 }
 
-                if (hover_texture.loaded)
+                if (hover_texture.loaded && hover_texture.texture)
                 {
-                    float max_width = 200.0f;
-                    float scale = max_width / hover_texture.width;
-                    float display_width = hover_texture.width * scale;
-                    float display_height = hover_texture.height * scale;
-
-                    ImGui::Image((void *)(intptr_t)hover_texture.id,
-                                 ImVec2(display_width, display_height));
+                    float max_w = 200.0f;
+                    float scale = max_w / hover_texture.width;
+                    ImGui::Image((ImTextureID)hover_texture.texture,
+                                 ImVec2(hover_texture.width * scale, hover_texture.height * scale));
                 }
 
                 ImGui::TextUnformatted(song_ptrs[i]->song);
@@ -172,13 +164,10 @@ void DisplayRecordsTable(Song **song_ptrs, int record_count, int &selected_recor
 
             ImGui::TableSetColumnIndex(1);
             ImGui::Text("%s", song_ptrs[i]->author);
-
             ImGui::TableSetColumnIndex(2);
             ImGui::Text("%s", song_ptrs[i]->album);
-
             ImGui::TableSetColumnIndex(3);
             ImGui::Text("%s", song_ptrs[i]->genre);
-
             ImGui::TableSetColumnIndex(4);
             ImGui::Text("%s", song_ptrs[i]->duration);
         }
@@ -194,23 +183,21 @@ void run_gui(Song records[], int &record_count)
     SDL_Init(SDL_INIT_VIDEO);
     SDL_Window *window = SDL_CreateWindow("Music list",
                                           SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                          1400, 900, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+                                          1400, 900, SDL_WINDOW_RESIZABLE);
 
-    SDL_StartTextInput();
-
-    SDL_GLContext gl_context = SDL_GL_CreateContext(window);
-    SDL_GL_MakeCurrent(window, gl_context);
-    SDL_GL_SetSwapInterval(1);
-
-    glewExperimental = GL_TRUE;
-    glewInit();
+    SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+    if (!renderer)
+    {
+        std::cout << "Failed to create SDL_Renderer!" << std::endl;
+        return;
+    }
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::StyleColorsLight();
 
-    ImGui_ImplSDL2_InitForOpenGL(window, gl_context);
-    ImGui_ImplOpenGL3_Init("#version 330");
+    ImGui_ImplSDL2_InitForSDLRenderer(window, renderer);
+    ImGui_ImplSDLRenderer2_Init(renderer);
 
     bool running = true;
     int selected_record = -1;
@@ -260,12 +247,10 @@ void run_gui(Song records[], int &record_count)
         {
             ImGui_ImplSDL2_ProcessEvent(&event);
             if (event.type == SDL_QUIT)
-            {
                 running = false;
-            }
         }
 
-        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplSDLRenderer2_NewFrame();
         ImGui_ImplSDL2_NewFrame();
         ImGui::NewFrame();
 
@@ -305,7 +290,7 @@ void run_gui(Song records[], int &record_count)
             ImGui::Separator();
 
             // таблица
-            DisplayRecordsTable(song_ptrs, record_count, selected_record, show_photo_window);
+            DisplayRecordsTable(song_ptrs, record_count, selected_record, show_photo_window, renderer);
             ImGui::Text("Total records: %d", record_count);
             ImGui::Dummy(ImVec2(0, 10));
             ImGui::Separator();
@@ -606,12 +591,12 @@ void run_gui(Song records[], int &record_count)
 
         ImGui::End();
 
-        // Рендер
         ImGui::Render();
-        glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        SDL_GL_SwapWindow(window);
+
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer); // ← добавлен renderer!
+        SDL_RenderPresent(renderer);
     }
 
     if (optimal_tree)
@@ -621,11 +606,11 @@ void run_gui(Song records[], int &record_count)
 
     delete[] song_ptrs;
 
-    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplSDLRenderer2_Shutdown();
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext();
-    SDL_StopTextInput();
-    SDL_GL_DeleteContext(gl_context);
+
+    SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
 

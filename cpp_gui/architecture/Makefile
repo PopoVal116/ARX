@@ -1,7 +1,6 @@
 CXX = g++
 CXXFLAGS = -std=c++11 -Iimgui -Iimgui/backends -I/usr/include/SDL2 -I../../c_core/include
-LIBS = -lcurl -lssl -lcrypto -lSDL2 -lGLEW -lGL -lpthread
-
+LIBS = -lcurl -lssl -lcrypto -lSDL2 -lpthread
 LDFLAGS = -L../../c_core/build -lcore
 
 IMGUI_SOURCES = imgui/imgui.cpp \
@@ -9,7 +8,7 @@ IMGUI_SOURCES = imgui/imgui.cpp \
                 imgui/imgui_tables.cpp \
                 imgui/imgui_widgets.cpp \
                 imgui/backends/imgui_impl_sdl2.cpp \
-                imgui/backends/imgui_impl_opengl3.cpp
+                imgui/backends/imgui_impl_sdlrenderer2.cpp
 
 SOURCES = main.cpp network.cpp cJSON.c
 
